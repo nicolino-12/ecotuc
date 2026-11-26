@@ -21,6 +21,7 @@ import {
   updateReport, getDraftReports,
   type Report, type Crew
 } from '../lib/db';
+import { syncLocalWithCloud, pushRemoteReports } from '../lib/cloud-sync';
 
 // Cargar dinámicamente componentes Leaflet
 const MapDashboard = dynamic(() => import('../components/MapDashboard'), { 
@@ -36,7 +37,6 @@ const MapSelector = dynamic(() => import('../components/MapSelector'), {
 
 import CrewsPanel from '../components/CrewsPanel';
 import ReportsTable from '../components/ReportsTable';
-import MockMobileSimulator from '../components/MockMobileSimulator';
 import AIWasteScanner from '../components/AIWasteScanner';
 import ExecutiveReportModal from '../components/ExecutiveReportModal';
 
@@ -63,7 +63,7 @@ export default function AppContainer() {
   // Estados de datos generales
   const [reports, setReports] = useState<Report[]>([]);
   const [crews, setCrews] = useState<Crew[]>([]);
-  const [activeTab, setActiveTab] = useState<'map' | 'crews' | 'table' | 'simulator' | 'analytics'>('map');
+  const [activeTab, setActiveTab] = useState<'map' | 'crews' | 'table' | 'analytics'>('map');
   const [selectedReport, setSelectedReport] = useState<any>(null);
   const [apiOnline, setApiOnline] = useState<boolean>(false);
   const [toasts, setToasts] = useState<any[]>([]);
@@ -132,19 +132,46 @@ export default function AppContainer() {
     })).sort((a, b) => b.count - a.count);
   }, [reports]);
 
-  const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001/api';
+  // Solo usar URL remota configurada explícitamente. Si no hay variable de entorno remota válida, NO apuntar a localhost ni hacer llamadas locales.
+  const rawApiUrl = process.env.NEXT_PUBLIC_API_URL || '';
+  const hasRemoteApi = Boolean(rawApiUrl && !rawApiUrl.includes('localhost') && !rawApiUrl.includes('127.0.0.1'));
+  const backendUrl = hasRemoteApi ? rawApiUrl : '';
 
   const getImageUrl = (url: string) => {
     if (!url) return 'https://images.unsplash.com/photo-1611284446314-60a58ac0deb9?w=600&auto=format&fit=crop';
     if (url.startsWith('data:') || url.startsWith('http://') || url.startsWith('https://')) {
       return url;
     }
+    if (!hasRemoteApi) return 'https://images.unsplash.com/photo-1611284446314-60a58ac0deb9?w=600&auto=format&fit=crop';
     const cleanBackendUrl = backendUrl.replace('/api', '');
     return `${cleanBackendUrl}${url}`;
   };
 
-  // Cargar datos desde la DB local (o backend si está online)
+  // Cargar datos desde la DB local y sincronizar con la nube (o backend si está online Y hay URL remota configurada)
   const loadData = useCallback(async () => {
+    // Si no hay API remota NestJS configurada, usar sincronización en la nube multi-dispositivo con respaldo local
+    if (!hasRemoteApi) {
+      const localReports = getAllReports();
+      const localCrews = getAllCrews();
+      const localStats = getReportStats();
+
+      // Carga inmediata de datos locales para cero latencia
+      setReports(localReports);
+      setCrews(localCrews);
+      setStats(localStats);
+
+      // Sincronización transparente en segundo plano con la nube compartida
+      try {
+        const { reports: syncedReports, isCloudConnected } = await syncLocalWithCloud();
+        setReports(syncedReports);
+        setStats(getReportStats());
+        setApiOnline(isCloudConnected);
+      } catch {
+        setApiOnline(false);
+      }
+      return;
+    }
+
     try {
       const resReports = await fetch(`${backendUrl}/reports`);
       if (!resReports.ok) throw new Error();
@@ -177,7 +204,7 @@ export default function AppContainer() {
       setStats(localStats);
       setApiOnline(false);
     }
-  }, [backendUrl]);
+  }, [backendUrl, hasRemoteApi]);
 
   // Inicializar la base de datos local al cargar la app
   useEffect(() => {
@@ -213,8 +240,9 @@ export default function AppContainer() {
             return r;
           });
           
-          if (!apiOnline) {
+          if (!apiOnline || !hasRemoteApi) {
             saveAllReports(updated);
+            pushRemoteReports(updated).catch(() => {});
           }
           return updated;
         }
@@ -243,7 +271,7 @@ export default function AppContainer() {
     window.addEventListener('ecotuc:new-report', handleLocalReport);
 
     let socket: any = null;
-    if (apiOnline) {
+    if (apiOnline && hasRemoteApi) {
       const socketUrl = backendUrl.replace('/api', '');
       socket = io(socketUrl, { transports: ['websocket'] });
 
@@ -357,7 +385,7 @@ export default function AppContainer() {
   const handleDeleteReport = async (reportId: string) => {
     if (!confirm('¿Estás seguro de que deseas eliminar tu reporte?')) return;
 
-    if (apiOnline) {
+    if (apiOnline && hasRemoteApi) {
       try {
         const res = await fetch(`${backendUrl}/reports/${reportId}`, {
           method: 'DELETE',
@@ -373,6 +401,7 @@ export default function AppContainer() {
       setReports(updatedReports);
       saveAllReports(updatedReports);
       setStats(getReportStats());
+      pushRemoteReports(updatedReports).catch(() => {});
     }
   };
 
@@ -403,7 +432,7 @@ export default function AppContainer() {
 
   // Sincronización de borradores locales con el backend
   const handleSyncDrafts = async () => {
-    if (!apiOnline) {
+    if (!apiOnline || !hasRemoteApi) {
       alert('El servidor backend no está disponible en este momento. Los borradores siguen guardados localmente.');
       return;
     }
@@ -623,7 +652,7 @@ export default function AppContainer() {
       isDraft: false,
     };
 
-    if (apiOnline) {
+    if (apiOnline && hasRemoteApi) {
       try {
         if (customFile) {
           const formData = new FormData();
@@ -693,6 +722,7 @@ export default function AppContainer() {
 
         setReports(updatedReports);
         setStats(updatedStats);
+        pushRemoteReports(updatedReports).catch(() => {});
 
         const event = new CustomEvent('ecotuc:new-report', { detail: newReport });
         window.dispatchEvent(event);
@@ -752,6 +782,7 @@ export default function AppContainer() {
 
       setReports(updatedReports);
       setStats(updatedStats);
+      pushRemoteReports(updatedReports).catch(() => {});
 
       const event = new CustomEvent('ecotuc:new-report', { detail: newReport });
       window.dispatchEvent(event);
@@ -784,7 +815,7 @@ export default function AppContainer() {
       'EN_REVISION': 'bg-blue-500/10 text-blue-400 border-blue-500/20',
       'ASIGNADO': 'bg-purple-500/10 text-purple-400 border-purple-500/20',
       'EN_PROCESO': 'bg-cyan-500/10 text-cyan-400 border-cyan-500/20',
-      'RESUELTO': 'bg-green-500/10 text-green-400 border-green-500/20',
+      'RESUELTO': 'bg-emerald-500/10 text-emerald-600 dark:text-[#4ADE80] border-emerald-500/20 dark:border-[#4ADE80]/40',
       'RECHAZADO': 'bg-red-500/10 text-red-400 border-red-500/20',
     };
     return styles[status] || 'bg-gray-500/10 text-gray-400 border-gray-500/20';
@@ -1072,9 +1103,15 @@ export default function AppContainer() {
 
           <div className="flex items-center gap-4">
             {/* Indicador de persistencia */}
-            <div className="hidden sm:flex items-center gap-1.5 text-[11px] bg-gray-100 dark:bg-cardLight/50 px-3 py-1.5 rounded-full border border-gray-200 dark:border-white/5 text-gray-800 dark:text-gray-300">
-              <Database className="h-3.5 w-3.5 text-primary" />
-              <span>{apiOnline ? 'Servidor Central' : 'Almacenamiento Local (Navegador)'}</span>
+            <div className="hidden sm:flex items-center gap-1.5 text-[11px] bg-slate-100 dark:bg-slate-800/90 px-3.5 py-1.5 rounded-full border border-slate-300 dark:border-slate-700 shadow-sm">
+              <Database className="h-3.5 w-3.5 text-primary dark:text-[#4ADE80]" />
+              <span className="font-bold text-[#1E293B] dark:text-slate-200">
+                {hasRemoteApi && apiOnline
+                  ? 'Servidor Central'
+                  : apiOnline
+                  ? 'Sincronizado en la Nube'
+                  : 'Almacenamiento Local (Navegador)'}
+              </span>
             </div>
 
             <span className="text-xs text-gray-900 dark:text-gray-200 font-bold">{user.fullName}</span>
@@ -1090,13 +1127,13 @@ export default function AppContainer() {
 
         {/* Tabs: Nuevo Reporte / Mis Reportes */}
         <div className="px-6 md:px-12 pt-4">
-          <div className="flex bg-gray-200/80 dark:bg-card/60 p-1.5 rounded-xl border border-gray-300 dark:border-white/5 self-start gap-1 w-fit">
+          <div className="flex bg-gray-200/90 dark:bg-slate-900/90 p-1.5 rounded-xl border border-gray-300 dark:border-slate-700 self-start gap-1 w-fit">
             <button 
               onClick={() => setCitizenView('new')}
               className={`flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-bold transition-all focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none ${
                 citizenView === 'new' 
                   ? 'bg-primary text-white shadow-md shadow-primary/20' 
-                  : 'text-gray-800 dark:text-gray-300 hover:text-black dark:hover:text-white hover:bg-gray-300/60 dark:hover:bg-white/5'
+                  : 'text-[#1E293B] dark:text-slate-200 hover:text-black dark:hover:text-white hover:bg-gray-300/60 dark:hover:bg-slate-800'
               }`}
             >
               <PlusCircle className="h-4 w-4" />
@@ -1107,7 +1144,7 @@ export default function AppContainer() {
               className={`flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-bold transition-all focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none ${
                 citizenView === 'my_reports' 
                   ? 'bg-primary text-white shadow-md shadow-primary/20' 
-                  : 'text-gray-800 dark:text-gray-300 hover:text-black dark:hover:text-white hover:bg-gray-300/60 dark:hover:bg-white/5'
+                  : 'text-[#1E293B] dark:text-slate-200 hover:text-black dark:hover:text-white hover:bg-gray-300/60 dark:hover:bg-slate-800'
               }`}
             >
               <Eye className="h-4 w-4" />
@@ -1215,9 +1252,9 @@ export default function AppContainer() {
                   
                   <div className="flex flex-col gap-3">
                     <div className="flex items-center gap-3">
-                      <label className="flex-1 flex items-center justify-center gap-2 bg-gray-100 hover:bg-gray-200 dark:bg-cardLight/50 dark:hover:bg-gray-800 text-xs text-black dark:text-white p-3.5 rounded-xl border-2 border-dashed border-gray-300 dark:border-white/20 hover:border-primary dark:hover:border-primary cursor-pointer transition-all focus-within:ring-2 focus-within:ring-primary shadow-sm">
-                        <Camera className="h-5 w-5 text-primary flex-shrink-0" />
-                        <span className="font-bold text-black dark:text-white">{customPhoto ? '📷 Cambiar foto seleccionada' : '📷 Subir foto desde dispositivo'}</span>
+                      <label className="flex-1 flex items-center justify-center gap-2 bg-gray-100 hover:bg-gray-200 dark:bg-[#1e293b] dark:hover:bg-[#334155] text-xs text-[#0F172A] dark:text-white p-3.5 rounded-xl border-2 border-dashed border-gray-300 dark:border-emerald-500/60 hover:border-primary dark:hover:border-[#4ADE80] cursor-pointer transition-all focus-within:ring-2 focus-within:ring-primary shadow-sm">
+                        <Camera className="h-5 w-5 text-[#0F172A] dark:text-[#4ADE80] flex-shrink-0" />
+                        <span className="font-bold text-[#0F172A] dark:text-white">{customPhoto ? '📷 Cambiar foto seleccionada' : '📷 Subir foto desde dispositivo'}</span>
                         <input 
                           type="file" 
                           accept="image/*"
@@ -1554,11 +1591,11 @@ export default function AppContainer() {
 
                 {/* Filtro: Mis Reportes vs Todos */}
                 <div className="flex items-center gap-3">
-                  <div className="flex bg-gray-200/80 dark:bg-black/30 p-1 rounded-xl border border-gray-300 dark:border-white/5 text-xs">
+                  <div className="flex bg-gray-200/90 dark:bg-slate-900/90 p-1 rounded-xl border border-gray-300 dark:border-slate-700 text-xs">
                     <button
                       onClick={() => setCitizenReportFilter('mine')}
                       className={`px-4 py-2 rounded-lg font-bold transition-all focus-visible:ring-2 focus-visible:ring-primary ${
-                        citizenReportFilter === 'mine' ? 'bg-primary text-white shadow-sm' : 'text-gray-700 dark:text-gray-300 hover:text-black dark:hover:text-white'
+                        citizenReportFilter === 'mine' ? 'bg-primary text-white shadow-sm' : 'text-[#1E293B] dark:text-slate-200 hover:text-black dark:hover:text-white'
                       }`}
                     >
                       Mis Reportes ({myReports.length})
@@ -1566,7 +1603,7 @@ export default function AppContainer() {
                     <button
                       onClick={() => setCitizenReportFilter('all')}
                       className={`px-4 py-2 rounded-lg font-bold transition-all focus-visible:ring-2 focus-visible:ring-primary ${
-                        citizenReportFilter === 'all' ? 'bg-primary text-white shadow-sm' : 'text-gray-700 dark:text-gray-300 hover:text-black dark:hover:text-white'
+                        citizenReportFilter === 'all' ? 'bg-primary text-white shadow-sm' : 'text-[#1E293B] dark:text-slate-200 hover:text-black dark:hover:text-white'
                       }`}
                     >
                       Reportes del Barrio ({reports.length})
@@ -1660,6 +1697,7 @@ export default function AppContainer() {
                           <button
                             onClick={() => {
                               supportReport(report.id, user.email);
+                              pushRemoteReports(getAllReports()).catch(() => {});
                               loadData();
                             }}
                             disabled={alreadySupported}
@@ -1723,10 +1761,14 @@ export default function AppContainer() {
         {/* Estado del Servidor Backend y Herramientas Demo */}
         <div className="flex flex-wrap items-center gap-3 md:gap-6">
           {/* Indicador transparente de Persistencia */}
-          <div className="flex items-center gap-1.5 text-xs bg-gray-100 dark:bg-cardLight/50 px-3 py-1.5 rounded-full border border-gray-300 dark:border-white/5" title={apiOnline ? 'Conectado a PostgreSQL' : 'Persistencia local en este navegador'}>
+          <div className="flex items-center gap-1.5 text-xs bg-slate-100 dark:bg-slate-800/90 px-3.5 py-1.5 rounded-full border border-slate-300 dark:border-slate-700 shadow-sm" title={apiOnline ? 'Conectado a PostgreSQL' : 'Persistencia local en este navegador'}>
             <span className={`h-2 w-2 rounded-full ${apiOnline ? 'bg-emerald-500 animate-pulse' : 'bg-amber-400'}`}></span>
-            <span className="text-gray-800 dark:text-gray-300 text-[11px] font-bold">
-              {apiOnline ? 'Servidor Central (PostgreSQL)' : 'Modo Local (Navegador)'}
+            <span className="text-[#1E293B] dark:text-slate-200 text-[11px] font-bold">
+              {hasRemoteApi && apiOnline
+                ? 'Servidor Central (PostgreSQL)'
+                : apiOnline
+                ? 'Sincronizado en la Nube (Multi-dispositivo)'
+                : 'Modo Local (Navegador)'}
             </span>
           </div>
 
@@ -1960,15 +2002,6 @@ export default function AppContainer() {
           >
             <ClipboardList className="h-4.5 w-4.5" />
             Historial e Incidencias
-          </button>
-          <button 
-            onClick={() => setActiveTab('simulator')}
-            className={`flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold transition-all border border-transparent focus-visible:ring-2 focus-visible:ring-accent-purple ${
-              activeTab === 'simulator' ? 'bg-accent-purple text-white shadow-md shadow-purple/20' : 'text-gray-300 hover:text-white hover:border-purple-500/20'
-            }`}
-          >
-            <Smartphone className="h-4.5 w-4.5" />
-            Simulador de Ciudadano
           </button>
           <button 
             onClick={() => setActiveTab('analytics')}
@@ -2205,15 +2238,16 @@ export default function AppContainer() {
             <CrewsPanel 
               crews={crews} 
               reports={reports} 
-              backendUrl={backendUrl}
+              backendUrl={hasRemoteApi ? backendUrl : ''}
               onRouteGenerated={loadData}
-              apiOnline={apiOnline}
+              apiOnline={apiOnline && hasRemoteApi}
               onLocalUpdate={(updatedCrews, updatedReports) => {
                 setCrews(updatedCrews);
                 setReports(updatedReports);
                 saveAllCrews(updatedCrews);
                 saveAllReports(updatedReports);
                 setStats(getReportStats());
+                pushRemoteReports(updatedReports).catch(() => {});
               }}
             />
           )}
@@ -2222,39 +2256,16 @@ export default function AppContainer() {
             <ReportsTable 
               reports={reports} 
               crews={crews} 
-              backendUrl={backendUrl}
+              backendUrl={hasRemoteApi ? backendUrl : ''}
               onReportUpdated={loadData}
-              apiOnline={apiOnline}
+              apiOnline={apiOnline && hasRemoteApi}
               statusFilter={metricFilter}
               setStatusFilter={setMetricFilter}
               onLocalUpdate={(updatedReports) => {
                 setReports(updatedReports);
                 saveAllReports(updatedReports);
                 setStats(getReportStats());
-              }}
-            />
-          )}
-
-          {activeTab === 'simulator' && (
-            <MockMobileSimulator 
-              backendUrl={backendUrl}
-              onNewReport={loadData}
-              apiOnline={apiOnline}
-              onLocalReportAdd={(newReport) => {
-                const reportToSave = addReport({
-                  ...newReport,
-                  citizenEmail: 'ciudadano.demo@ecotuc.local',
-                  citizenName: 'Ciudadano Demo Tucumán',
-                  isDemo: true,
-                });
-
-                const updatedReports = getAllReports();
-                const updatedStats = getReportStats();
-                setReports(updatedReports);
-                setStats(updatedStats);
-
-                const event = new CustomEvent('ecotuc:new-report', { detail: reportToSave });
-                window.dispatchEvent(event);
+                pushRemoteReports(updatedReports).catch(() => {});
               }}
             />
           )}

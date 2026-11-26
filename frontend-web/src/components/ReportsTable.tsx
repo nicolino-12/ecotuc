@@ -21,6 +21,8 @@ export default function ReportsTable({
   reports, crews, backendUrl, onReportUpdated, apiOnline, onLocalUpdate,
   statusFilter, setStatusFilter
 }: ReportsTableProps) {
+  const isRemoteActive = Boolean(apiOnline && backendUrl && !backendUrl.includes('localhost') && !backendUrl.includes('127.0.0.1'));
+
   const [filterCategory, setFilterCategory] = useState<string>('ALL');
   const [localFilterStatus, setLocalFilterStatus] = useState<string>('ALL');
   const [activeReport, setActiveReport] = useState<any>(null);
@@ -34,6 +36,9 @@ export default function ReportsTable({
     if (!url) return 'https://images.unsplash.com/photo-1611284446314-60a58ac0deb9?w=600&auto=format&fit=crop';
     if (url.startsWith('data:') || url.startsWith('http://') || url.startsWith('https://')) {
       return url;
+    }
+    if (!isRemoteActive) {
+      return 'https://images.unsplash.com/photo-1611284446314-60a58ac0deb9?w=600&auto=format&fit=crop';
     }
     const cleanBackendUrl = backendUrl.replace('/api', '');
     return `${cleanBackendUrl}${url}`;
@@ -70,7 +75,7 @@ export default function ReportsTable({
 
     const newStatus = selectedCrew ? 'ASIGNADO' : activeReport.status;
 
-    if (apiOnline) {
+    if (isRemoteActive) {
       try {
         const res = await fetch(`${backendUrl}/reports/${activeReport.id}/status`, {
           method: 'PUT',
@@ -112,7 +117,7 @@ export default function ReportsTable({
   };
 
   const quickStatusChange = async (report: any, newStatus: string) => {
-    if (apiOnline) {
+    if (isRemoteActive) {
       try {
         await fetch(`${backendUrl}/reports/${report.id}/status`, {
           method: 'PUT',
@@ -146,7 +151,7 @@ export default function ReportsTable({
   const handleDeleteClick = async (report: any) => {
     if (!confirm('¿Estás seguro de que deseas eliminar este reporte?')) return;
 
-    if (apiOnline) {
+    if (isRemoteActive) {
       try {
         const res = await fetch(`${backendUrl}/reports/${report.id}`, {
           method: 'DELETE',
@@ -283,7 +288,7 @@ export default function ReportsTable({
                   </td>
                   <td className="py-3 px-4">
                     <span className={`text-[9px] font-bold px-2 py-0.5 rounded uppercase ${
-                      report.status === 'RESUELTO' ? 'bg-primary/10 text-primary border border-primary/20' :
+                      report.status === 'RESUELTO' ? 'bg-emerald-500/10 text-emerald-600 dark:text-[#4ADE80] border border-emerald-500/30 dark:border-[#4ADE80]/40' :
                       report.status === 'RECHAZADO' ? 'bg-red-500/10 text-red-400 border border-red-500/20' :
                       report.status === 'ASIGNADO' ? 'bg-purple-500/10 text-purple-400 border border-purple-500/20' :
                       'bg-amber-500/10 text-amber-400 border border-amber-500/20'

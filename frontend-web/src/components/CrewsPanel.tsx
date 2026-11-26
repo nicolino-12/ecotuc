@@ -19,6 +19,8 @@ interface CrewsPanelProps {
 export default function CrewsPanel({ 
   crews, reports, backendUrl, onRouteGenerated, apiOnline, onLocalUpdate 
 }: CrewsPanelProps) {
+  const isRemoteActive = Boolean(apiOnline && backendUrl && !backendUrl.includes('localhost') && !backendUrl.includes('127.0.0.1'));
+
   const [selectedCrewId, setSelectedCrewId] = useState<string>('');
   const [selectedReportIds, setSelectedReportIds] = useState<string[]>([]);
   const [activeRoute, setActiveRoute] = useState<any>(null);
@@ -40,7 +42,7 @@ export default function CrewsPanel({
     }
     setIsCreatingCrew(true);
 
-    if (apiOnline) {
+    if (isRemoteActive) {
       try {
         const res = await fetch(`${backendUrl}/crews`, {
           method: 'POST',
@@ -138,7 +140,7 @@ export default function CrewsPanel({
     setActiveRoute(null);
     if (!crewId) return;
 
-    if (apiOnline) {
+    if (isRemoteActive) {
       try {
         const res = await fetch(`${backendUrl}/routes/crew/${crewId}/active`);
         if (res.ok) {
@@ -229,7 +231,7 @@ export default function CrewsPanel({
     if (!selectedCrewId || selectedReportIds.length === 0) return;
     setIsGenerating(true);
 
-    if (apiOnline) {
+    if (isRemoteActive) {
       try {
         const res = await fetch(`${backendUrl}/routes/optimize`, {
           method: 'POST',
@@ -289,7 +291,7 @@ export default function CrewsPanel({
 
   // Completar Ruta
   const handleCompleteRoute = async (routeId: string) => {
-    if (apiOnline) {
+    if (isRemoteActive) {
       try {
         const res = await fetch(`${backendUrl}/routes/${routeId}/status`, {
           method: 'PUT',
@@ -431,7 +433,7 @@ export default function CrewsPanel({
           </h3>
           <button
             onClick={() => setShowCreateForm(!showCreateForm)}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-primary/10 hover:bg-primary text-primary hover:text-white rounded-lg text-xs font-semibold transition-all border border-primary/20"
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-500/10 hover:bg-emerald-600 text-emerald-700 dark:text-[#4ADE80] hover:text-white rounded-lg text-xs font-semibold transition-all border border-emerald-600/30 dark:border-[#4ADE80]/40"
           >
             <Plus className="h-3.5 w-3.5" />
             Crear

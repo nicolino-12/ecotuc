@@ -17,9 +17,50 @@ export default function ExecutiveReportModal({ reports, crews, stats, onClose }:
     year: 'numeric'
   });
 
-  const resolvedCount = reports.filter(r => r.status === 'RESUELTO').length;
-  const resolutionRate = reports.length > 0 ? ((resolvedCount / reports.length) * 100).toFixed(1) : '0';
-  const estimatedTons = (resolvedCount * 0.38).toFixed(1); // Estimación de ~380kg por foco promedio
+  const resolvedCount = reports.filter(r => ['RESUELTO', 'CERRADO'].includes(r.status)).length;
+  const resolutionRate = reports.length > 0 ? ((resolvedCount / reports.length) * 100).toFixed(0) : '0';
+
+  // 1. Kilogramos totales recolectados (Consumo unificado con AnalyticsDashboard)
+  let totalKg = 0;
+  reports.filter(r => ['RESUELTO', 'CERRADO'].includes(r.status)).forEach(r => {
+    if (r.category === 'ESCOMBROS') totalKg += 320;
+    else if (r.category === 'BASURAL') totalKg += 180;
+    else if (r.category === 'PELIGROSO') totalKg += 50;
+    else if (r.category === 'ALCANTARILLA') totalKg += 80;
+    else totalKg += 30;
+  });
+  const formattedWaste = totalKg >= 1000 ? `${(totalKg / 1000).toFixed(2)} Tn` : `${totalKg} kg`;
+
+  // 2. SLA promedio real (Consumo unificado con AnalyticsDashboard)
+  const categories = ['BASURAL', 'ALCANTARILLA', 'ESCOMBROS', 'PELIGROSO', 'OTROS'];
+  const statsSLA = categories.map(cat => {
+    const catReports = reports.filter(r => r.category === cat);
+    const closedReports = catReports.filter(r => ['RESUELTO', 'CERRADO'].includes(r.status));
+    
+    let totalHours = 0;
+    let count = 0;
+
+    closedReports.forEach(r => {
+      if (r.createdAt) {
+        const created = new Date(r.createdAt).getTime();
+        const resolved = r.resolvedAt ? new Date(r.resolvedAt).getTime() : Date.now();
+        const diffMs = Math.max(0, resolved - created);
+        totalHours += diffMs / (1000 * 60 * 60);
+        count++;
+      }
+    });
+
+    const averageSLA = count > 0 ? (totalHours / count) : 0;
+    return {
+      sla: count > 0 ? parseFloat(averageSLA.toFixed(1)) : 0,
+      count
+    };
+  });
+
+  const validSLAItems = statsSLA.filter(s => s.count > 0);
+  const avgSLA = validSLAItems.length > 0
+    ? (validSLAItems.reduce((acc, curr) => acc + curr.sla, 0) / validSLAItems.length).toFixed(1)
+    : null;
 
   const handlePrint = () => {
     window.print();
@@ -117,14 +158,14 @@ export default function ExecutiveReportModal({ reports, crews, stats, onClose }:
 
             <div className="p-4 rounded-xl border border-blue-200 bg-blue-50/50">
               <span className="text-[10px] font-bold text-blue-800 uppercase tracking-wider block">Residuos Retirados</span>
-              <span className="text-2xl font-black text-blue-700 mt-1 block">~{estimatedTons} t</span>
-              <span className="text-[10px] text-blue-600 font-medium">Toneladas estimadas</span>
+              <span className="text-2xl font-black text-blue-700 mt-1 block">{formattedWaste}</span>
+              <span className="text-[10px] text-blue-600 font-medium">{resolvedCount > 0 ? `${resolvedCount} foco(s) saneado(s)` : '0 kg recolectados'}</span>
             </div>
 
             <div className="p-4 rounded-xl border border-amber-200 bg-amber-50/50">
               <span className="text-[10px] font-bold text-amber-800 uppercase tracking-wider block">Tiempo SLA Promedio</span>
-              <span className="text-2xl font-black text-amber-700 mt-1 block">4.8 hs</span>
-              <span className="text-[10px] text-amber-600 font-medium">Desde alerta a cuadrilla</span>
+              <span className="text-2xl font-black text-amber-700 mt-1 block">{avgSLA !== null ? `${avgSLA} hrs` : '--'}</span>
+              <span className="text-[10px] text-amber-600 font-medium">{avgSLA !== null ? 'Tiempo de resolución real' : 'Sin incidencias resueltas'}</span>
             </div>
           </div>
 
@@ -147,7 +188,7 @@ export default function ExecutiveReportModal({ reports, crews, stats, onClose }:
                 <tbody className="divide-y divide-gray-200">
                   {['BASURAL', 'ESCOMBROS', 'ALCANTARILLA', 'PELIGROSO'].map(cat => {
                     const totalCat = reports.filter(r => r.category === cat).length;
-                    const resCat = reports.filter(r => r.category === cat && r.status === 'RESUELTO').length;
+                    const resCat = reports.filter(r => r.category === cat && ['RESUELTO', 'CERRADO'].includes(r.status)).length;
                     const eff = totalCat > 0 ? ((resCat / totalCat) * 100).toFixed(0) : '0';
                     return (
                       <tr key={cat} className="hover:bg-gray-50">

@@ -298,7 +298,7 @@ export default function MockMobileSimulator({
                     {/* Banner ambiental */}
                     <div className="bg-gradient-to-r from-primary/30 to-accent-purple/30 p-4 rounded-2xl border border-white/5">
                       <h4 className="text-xs font-bold text-white">Cuidemos San Miguel</h4>
-                      <p className="text-[10px] text-gray-300 mt-1">Reporta basura acumulada, micro-basurales o escombros para que el camión municipal acuda al rescate.</p>
+                      <p className="text-[10px] text-[#E2E8F0] mt-1 font-medium" style={{ color: '#E2E8F0' }}>Reporta basura acumulada, micro-basurales o escombros para que el camión municipal acuda al rescate.</p>
                     </div>
 
                     {/* Botón de Acción Principal */}

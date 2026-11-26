@@ -1,54 +1,48 @@
 /**
- * EcoTuc Cloud Sync Service
+ * EcoTuc Cloud Sync Service (Supabase REST)
  * 
- * Permite la sincronización en tiempo real de reportes de basurales e incidencias
- * entre múltiples dispositivos (ciudadanos en celular y operadores en PC).
- * 
- * Arquitectura de sincronización:
- * 1. Almacenamiento Local (localStorage): Garantiza respuesta instantánea y soporte offline.
- * 2. Capa de Sincronización en la Nube (Cloud Sync):
- *    - Descarga reportes creados por otros dispositivos.
- *    - Sube los nuevos reportes creados localmente.
- *    - Realiza una combinación bidireccional (merge) sin pérdida de datos.
- * 3. Si se configura NEXT_PUBLIC_API_URL remota, el sistema utiliza el backend central NestJS + PostgreSQL.
+ * Sincroniza en tiempo real los reportes de basurales e incidencias
+ * entre múltiples dispositivos (ciudadanos en celular y operadores en PC)
+ * utilizando Supabase PostgreSQL REST API con respaldo en localStorage.
  */
 
-import { type Report, getAllReports, saveAllReports, getReportStats } from './db';
+import { type Report, getAllReports, saveAllReports } from './db';
 
-// URL del bucket en la nube para sincronización multi-dispositivo de EcoTuc
-const DEFAULT_CLOUD_SYNC_URL = 'https://kvdb.io/ecotuc_tucuman_prod_2026/reports';
+const SUPABASE_REST_URL =
+  (typeof process !== 'undefined' && process.env?.NEXT_PUBLIC_SUPABASE_URL
+    ? `${process.env.NEXT_PUBLIC_SUPABASE_URL.replace(/\/$/, '')}/rest/v1/reports`
+    : 'https://ceuagrewcuzfpkwvspjv.supabase.co/rest/v1/reports');
 
-export function getCloudSyncUrl(): string {
-  if (typeof process !== 'undefined' && process.env?.NEXT_PUBLIC_CLOUD_SYNC_URL) {
-    return process.env.NEXT_PUBLIC_CLOUD_SYNC_URL;
-  }
-  return DEFAULT_CLOUD_SYNC_URL;
+const SUPABASE_ANON_KEY =
+  (typeof process !== 'undefined' && process.env?.NEXT_PUBLIC_SUPABASE_ANON_KEY) ||
+  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImNldWFncmV3Y3V6ZnBrd3ZzcGp2Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU3MDk2MzAsImV4cCI6MjExMTI4NTYzMH0.dQK9piE7MnpP7Uz3Q1IHhd6nY0d3rICWAR82rY_bKi4';
+
+function getSupabaseHeaders(extra?: Record<string, string>): Record<string, string> {
+  return {
+    apikey: SUPABASE_ANON_KEY,
+    Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+    'Content-Type': 'application/json',
+    ...extra,
+  };
 }
 
 /**
- * Descarga los reportes compartidos desde la nube con timeout seguro.
+ * Descarga todos los reportes desde Supabase con timeout seguro.
  */
 export async function fetchRemoteReports(): Promise<Report[] | null> {
   try {
-    const syncUrl = getCloudSyncUrl();
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 6000);
 
-    const response = await fetch(syncUrl, {
+    const response = await fetch(`${SUPABASE_REST_URL}?select=*&order=createdAt.desc`, {
       method: 'GET',
-      headers: {
-        'Accept': 'application/json',
-      },
+      headers: getSupabaseHeaders(),
       signal: controller.signal,
     });
 
     clearTimeout(timeoutId);
 
     if (!response.ok) {
-      if (response.status === 404) {
-        // El bucket aún no tiene datos subidos, es normal en el primer uso
-        return [];
-      }
       return null;
     }
 
@@ -57,61 +51,97 @@ export async function fetchRemoteReports(): Promise<Report[] | null> {
       return data;
     }
     return null;
-  } catch (error) {
-    // Falla silenciosa si no hay conexión a internet; sigue operando en modo local
+  } catch {
     return null;
   }
 }
 
 /**
- * Sube la lista consolidada de reportes a la nube compartida.
+ * Sube o actualiza (upsert) la lista de reportes en Supabase.
  */
 export async function pushRemoteReports(reports: Report[]): Promise<boolean> {
+  if (!reports || reports.length === 0) return true;
   try {
-    const syncUrl = getCloudSyncUrl();
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 7000);
+    const timeoutId = setTimeout(() => controller.abort(), 8000);
 
-    const response = await fetch(syncUrl, {
+    const sanitized = reports.map((r) => ({
+      id: r.id,
+      category: r.category,
+      description: r.description ?? null,
+      imageUrl: r.imageUrl ?? null,
+      latitude: r.latitude,
+      longitude: r.longitude,
+      priority: r.priority,
+      priorityScore: r.priorityScore ?? 50,
+      status: r.status ?? 'PENDIENTE',
+      crewId: r.crewId ?? null,
+      observations: r.observations ?? null,
+      createdAt: r.createdAt,
+      resolvedAt: r.resolvedAt ?? null,
+      cleanedImageUrl: r.cleanedImageUrl ?? null,
+      citizenEmail: r.citizenEmail ?? null,
+      citizenName: r.citizenName ?? null,
+      upvotes: r.upvotes ?? 0,
+      supportedBy: Array.isArray(r.supportedBy) ? r.supportedBy : [],
+      isDemo: Boolean(r.isDemo),
+      isDraft: Boolean(r.isDraft),
+    }));
+
+    const response = await fetch(SUPABASE_REST_URL, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(reports),
+      headers: getSupabaseHeaders({
+        Prefer: 'resolution=merge-duplicates',
+      }),
+      body: JSON.stringify(sanitized),
       signal: controller.signal,
     });
 
     clearTimeout(timeoutId);
     return response.ok;
-  } catch (error) {
+  } catch {
     return false;
   }
 }
 
 /**
- * Combina reportes locales y remotos de forma inteligente:
- * - Si un reporte existe en ambos lados, conserva la versión más reciente (ej. RESUELTO, con cuadrilla o más votos).
- * - Incorpora nuevos reportes creados en otros dispositivos.
- * - Mantiene los reportes creados en este dispositivo.
+ * Elimina un reporte específico en Supabase.
+ */
+export async function deleteRemoteReport(reportId: string): Promise<boolean> {
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 6000);
+
+    const response = await fetch(`${SUPABASE_REST_URL}?id=eq.${encodeURIComponent(reportId)}`, {
+      method: 'DELETE',
+      headers: getSupabaseHeaders(),
+      signal: controller.signal,
+    });
+
+    clearTimeout(timeoutId);
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Combina reportes locales y remotos de forma inteligente.
  */
 export function mergeReports(local: Report[], remote: Report[]): { merged: Report[]; hasNewChanges: boolean } {
   const map = new Map<string, Report>();
   let hasNewChanges = false;
 
-  // 1. Agregar reportes locales
   for (const rep of local) {
     map.set(rep.id, rep);
   }
 
-  // 2. Fusionar con reportes remotos
   for (const rem of remote) {
     const loc = map.get(rem.id);
     if (!loc) {
-      // Es un reporte nuevo creado desde otro dispositivo
       map.set(rem.id, rem);
       hasNewChanges = true;
     } else {
-      // Ambos dispositivos tienen el reporte; verificar si el remoto tiene actualizaciones más recientes
       const locResolved = ['RESUELTO', 'CERRADO'].includes(loc.status);
       const remResolved = ['RESUELTO', 'CERRADO'].includes(rem.status);
 
@@ -132,7 +162,6 @@ export function mergeReports(local: Report[], remote: Report[]): { merged: Repor
     }
   }
 
-  // Ordenar por fecha descendente
   const merged = Array.from(map.values()).sort(
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
   );
@@ -141,34 +170,25 @@ export function mergeReports(local: Report[], remote: Report[]): { merged: Repor
 }
 
 /**
- * Ciclo completo de sincronización bidireccional:
- * 1. Lee reportes locales de localStorage.
- * 2. Descarga reportes de la nube compartida.
- * 3. Realiza la combinación (merge) de ambas fuentes.
- * 4. Actualiza localStorage y re-envía el consolidado a la nube.
- * Retorna la lista combinada actualizada.
+ * Ciclo completo de sincronización bidireccional con Supabase.
  */
 export async function syncLocalWithCloud(): Promise<{ reports: Report[]; isCloudConnected: boolean }> {
   const localReports = getAllReports();
   const remoteReports = await fetchRemoteReports();
 
   if (remoteReports === null) {
-    // Sin conexión a la nube; usar exclusivamente almacenamiento local
     return { reports: localReports, isCloudConnected: false };
   }
 
   if (remoteReports.length === 0 && localReports.length > 0) {
-    // La nube está vacía; subir los reportes locales existentes para inicializar
     await pushRemoteReports(localReports);
     return { reports: localReports, isCloudConnected: true };
   }
 
   const { merged, hasNewChanges } = mergeReports(localReports, remoteReports);
 
-  // Guardar en almacenamiento local para tener disponibilidad offline inmediata
   saveAllReports(merged);
 
-  // Si hubo reportes locales que no estaban en la nube, actualizar la nube
   if (merged.length > remoteReports.length || hasNewChanges) {
     pushRemoteReports(merged).catch(() => {});
   }

@@ -21,7 +21,7 @@ import {
   updateReport, getDraftReports,
   type Report, type Crew
 } from '../lib/db';
-import { syncLocalWithCloud, pushRemoteReports } from '../lib/cloud-sync';
+import { syncLocalWithCloud, pushRemoteReports, deleteRemoteReport } from '../lib/cloud-sync';
 
 // Cargar dinámicamente componentes Leaflet
 const MapDashboard = dynamic(() => import('../components/MapDashboard'), { 
@@ -401,7 +401,7 @@ export default function AppContainer() {
       setReports(updatedReports);
       saveAllReports(updatedReports);
       setStats(getReportStats());
-      pushRemoteReports(updatedReports).catch(() => {});
+      deleteRemoteReport(reportId).catch(() => {});
     }
   };
 
